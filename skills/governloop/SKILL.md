@@ -8,8 +8,9 @@ description: >-
   session id, bind a ChatGPT conversation URL once per session, report the
   five review checkpoints (NEW_BLOCKER / UNEXPECTED_STATE /
   BEFORE_DESTRUCTIVE_ACTION / REVIEW_REQUIRED / FINAL_VERIFICATION) with
-  evidence attachments through the Neutral Relay, and clean up temporary state
-  on end. Agent-agnostic: agent-specific installation and invocation may be
+  evidence attachments through the selected browser transport (Chrome/CDP or
+  an agent-native browser handoff), and clean up temporary state on end.
+  Agent-specific browser operations remain in adapters. Agent-specific installation and invocation may be
   provided by agent-specific adapters; existing integrations remain in their
   current locations during the Phase 1A transition.
 ---
@@ -27,10 +28,11 @@ Phase 1A transition.
 
 Two layers, one shared model:
 
-1. **Session manager CLI** (agent-agnostic): `new` / `bind` / `checkpoint` /
+1. **Session manager CLI**: `new` / `bind` / `checkpoint` / `complete` /
    `status` / `end`. This is the recommended entry point for every agent.
-2. **Neutral Relay transport**: the CDP transport the session manager invokes
-   under the hood; may be used directly for low-level flows.
+2. **Browser transport**: Chrome uses Neutral Relay over CDP; an agent with a
+   native browser tool may use the staged handoff protocol and complete it
+   after verified send and full response read-back.
 
 ---
 
@@ -85,20 +87,56 @@ repo → task → session → ChatGPT conversation → checkpoints → evidence 
 | Command | Behavior |
 |---|---|
 | `new` | Detect repo (`remote.origin.url` → `owner/repo`) and task (env issue id → branch → `--title` → generated slug); auto-generate session id `<PROJECT>-<TASK>-<YYYY-MM-DD>`. If no conversation URL is bound, print `USER_CONVERSATION_SELECTION_REQUIRED` (exit 3) — ask the user once. |
-| `status` | Show repo, task, session id, conversation bound (yes/no), last checkpoint, temp state path. |
-| `bind <conversation-url>` | Store the URL in **temp session state only** (never the canonical config). |
+| `status` | Show repo, task, session id, conversation bound (yes/no), browser provider, last checkpoint, temp state path. |
+| `bind <conversation-url> [--browser codex\|chrome\|chrome-cdp] [--browser-id ID]` | Store URL and browser provider in **temp session state only** (never canonical config). |
 | `checkpoint <TYPE> [--message ...\|--message-file ...] [--attach PATH ...]` | Report a checkpoint (text + evidence attachments) to the bound conversation. |
+| `complete <SESSION> <TYPE> <SEQUENCE> --response-file <PATH> --receipt-file <PATH>` | Complete a staged Codex-managed browser handoff after validating request/browser identity and agent-attested send, uploads, and full read-back. |
+| `resume [--session ID]` | Show the existing pending handoff or reconcile an interrupted commit. Never silently resend. |
+| `abort <SESSION> <TYPE> <SEQUENCE> --confirmed-not-sent` | Clear a pending handoff based on the agent's explicit attestation that no message was sent; Core cannot independently observe browser delivery. |
 | `end [--final] [--attach ...]` | Send `FINAL_VERIFICATION` if `--final` and bound, then remove temp session state. |
 
 Normal workflow (run from the target project directory):
 
 ```text
 python3 <session-manager> new
-python3 <session-manager> bind <user-provided-url>     # only when asked once
+python3 <session-manager> bind <user-provided-url> --browser chrome-cdp  # legacy CLI provider
 # work normally; report checkpoints as they occur
 python3 <session-manager> checkpoint <TYPE> --message "<concise status>" --attach <evidence...>
 python3 <session-manager> end --final                  # when the task ends
 ```
+
+When running under Codex with its native browser tool available, first list the
+available Codex in-app browser and Chrome instances, recommend the in-app
+browser, and ask which provider to bind. Use `--browser codex --browser-id ID`
+for Codex's in-app browser or `--browser chrome --browser-id ID` for the user's
+selected Chrome instance. `chrome-cdp` retains the legacy direct-CDP relay.
+Follow the installed adapter's documented browser API; do not emulate an
+external CDP endpoint for Codex-managed browsers.
+
+For Codex-managed browser checkpoints, the normal `checkpoint` command stages
+the request and returns `CODEX_BROWSER_HANDOFF_REQUIRED` (exit 4) with exact
+handoff, request, and response paths. Read the handoff manifest for the saved
+browser id and attachment paths. Use the Codex Browser tool's supported browser
+listing and tab APIs; select only that browser id and the already-open tab whose
+URL matches the session's bound conversation. Recompute each attachment's size
+and SHA-256 before upload and require an exact match with the manifest. Use
+documented upload controls and verify all attachment names are visible before
+sending. Send once, confirm the
+user turn, wait for the assistant turn to finish, and read its complete reply.
+If the tab is missing/ambiguous or upload/read-back is unavailable, leave the
+handoff incomplete. Write the full reply to the supplied response path, then
+run `complete <SESSION> <TYPE> <SEQUENCE> --response-file <PATH> --receipt-file <PATH>`.
+The receipt JSON must carry the matching `request_id`, `session_id`, `sequence`,
+`browser_id`, `conversation_url`, `transport`, and `request_sha256`; affirmative
+`send_confirmed`, `assistant_complete`, and `response_complete`; the
+`response_sha256`; and each uploaded attachment's `name`, `size`, `sha256`, and
+`upload_confirmed: true`. Recompute each attachment hash from the file before
+uploading; the Core rechecks it before accepting completion.
+Only exit 0 from `complete` records success. On interruption, use `resume` and
+inspect the same conversation; never resend when delivery may have happened.
+Use `abort` only when the agent can attest that it did not send the message.
+This is an agent attestation; GovernLoop Core cannot independently observe
+whether browser delivery occurred.
 
 Session rules (mandatory):
 
@@ -165,6 +203,15 @@ Full contract: `docs/architecture/neutral-relay-checkpoint-delivery.md` §2–§
   stdout contains `Success: Wrote response to ...`; the relay created the
   output file; the output contains the complete assistant response. External
   CDP probes are diagnostic only and do not substitute for relay read-back.
+- **Native browser success** requires the exact bound conversation tab, a
+  confirmed user turn, all requested files visible before sending, a completed
+  assistant turn, complete response read-back, and exit 0 from `complete`.
+  The session manager stages a request and returns exit 4 while waiting for the
+  agent. Never mark the checkpoint successful before `complete` succeeds.
+- A session may have only one pending handoff. `status` shows it; `end` refuses
+  to remove the session while it is pending. `resume` reuses the same request;
+  `abort` requires explicit agent attestation that nothing was sent; Core does
+  not independently observe browser delivery.
 - **Delivery confirmation:** a send is confirmed only when the composer
   clears AND the thread's user-turn count increments (PRIMARY), or — while
   SEND_PENDING — a guarded new assistant turn appears with no assistant
@@ -204,7 +251,9 @@ In particular:
 - `SEND_NOT_CONFIRMED` / `SEND_PENDING_TIMEOUT`: never auto-resend. Manual
   recovery guidance never instructs re-running the same send path.
 - Exit codes: `0` success, `1` error (incl. `CHECKPOINT_DELIVERY_INCOMPLETE`),
-  `3` `USER_CONVERSATION_SELECTION_REQUIRED`.
+  `3` `USER_CONVERSATION_SELECTION_REQUIRED`, `4`
+  `CODEX_BROWSER_HANDOFF_REQUIRED` (agent must deliver/read back and call
+  `complete`).
 
 ## 8. Adapter boundary (what is NOT here)
 

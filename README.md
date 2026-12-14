@@ -25,11 +25,13 @@ unless a concrete bridge requirement proves a missing capability.
 **v0.1.x — stable bridge; delivery reconciliation and complete-response
 recovery are verified in the current `main`.**
 
-A local agent sends a request through the Neutral Relay to an already-open
-ChatGPT conversation over Chrome DevTools Protocol (CDP), waits for the
-assistant turn, and writes the complete response to a local output file — with
-session/task detection, conversation binding, review checkpoints, and evidence
-delivery. Delivery is confirmed by request-correlated read-back; reply
+A local agent sends a request to an already-open ChatGPT conversation, waits
+for the assistant turn, and reads the complete response — with session/task
+detection, conversation binding, review checkpoints, and evidence delivery.
+The legacy Neutral Relay uses Chrome DevTools Protocol (CDP). The Codex
+integration can instead hand the checkpoint to Codex's native browser tool,
+then records success only after the agent verifies delivery and full read-back.
+Delivery is confirmed by request-correlated read-back; reply
 completion is gated on the ChatGPT completion UI (stop button gone + copy/rate
 icons present), with a system-auto token-free screenshot fallback on truncation.
 
@@ -83,9 +85,11 @@ Use GovernLoop for this task.
 The skill drives the installed `governloop` CLI internally. Normal users do not
 need to manage session-manager or Neutral Relay paths manually.
 
-Prerequisites: Chrome running with CDP (`--remote-debugging-port=9233`) and an
-open ChatGPT conversation. The first session asks for the exact ChatGPT
-conversation URL when required. Common supported forms include:
+Prerequisites: an available browser provider and an open ChatGPT conversation.
+Codex users can choose Codex's in-app browser or one of the available Chrome
+instances; other integrations can keep using Chrome CDP
+(`--remote-debugging-port=9233`). The first session asks which browser and the
+exact ChatGPT conversation URL when required. Common supported forms include:
 
 ```text
 https://chatgpt.com/c/<conversation-id>
