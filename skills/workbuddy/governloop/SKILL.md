@@ -6,7 +6,8 @@ description: >-
   is generated automatically), bind a ChatGPT conversation URL once per session,
   and report review checkpoints (NEW_BLOCKER / UNEXPECTED_STATE /
   BEFORE_DESTRUCTIVE_ACTION / REVIEW_REQUIRED / FINAL_VERIFICATION) with evidence
-  attachments to the bound conversation through the GovernLoop Neutral Relay.
+  attachments to the bound conversation using the Codex in-app browser by default
+  or the user's selected Chrome instance.
   Use when the user types /governloop (new|status|bind|end), says
   "Use GovernLoop for this task", or needs a GovernLoop review session /
   checkpoint reporting / session routing for the current repo.
@@ -31,11 +32,14 @@ the equivalent user request is simply: `Use GovernLoop for this task.`
 
 | Command | Behavior |
 |---|---|
-| `/governloop` | Create or resume a session for the current repo. Detects repo (git origin → `owner/repo`), detects task (env issue id → branch → `--title` → deterministic slug), and generates the session id `<PROJECT>-<TASK>-<YYYY-MM-DD>`. If no conversation URL is bound, print `USER_CONVERSATION_SELECTION_REQUIRED` and ask the user once. |
-| `/governloop status` | Show repo, task, session id, conversation bound (yes/no), last checkpoint, temp state path. |
-| `/governloop bind <conversation-url>` | Store the ChatGPT URL in the temp session state only. Never writes the canonical config. Optionally CDP-verifies the conversation is open. |
-| `/governloop checkpoint <TYPE> [--message ...\|--message-file ...] [--attach PATH ...]` | Report a review checkpoint (text + evidence attachments) to the bound conversation via the Neutral Relay. |
-| `/governloop end [--final] [--attach ...]` | Send `FINAL_VERIFICATION` if `--final` and bound, then remove the temp session state. Never modifies the canonical config. |
+| `/governloop` | Create or resume a session for the current repo. Detects repo/task and creates `<PROJECT>-<TASK>-<YYYY-MM-DD>`. If the current Agent has the Codex Browser tool, list the in-app browser and Chrome instances, recommend in-app, and ask the user which browser and ChatGPT conversation to bind. Otherwise retain that Agent's existing browser flow (WorkBuddy uses Chrome CDP). |
+| `/governloop status` | Show repo, task, session id, conversation bound (yes/no), browser provider, last checkpoint, pending handoff type/sequence/path, temp state path. |
+| `/governloop bind <conversation-url> [--browser codex\|chrome\|chrome-cdp] [--browser-id ID]` | Store the ChatGPT URL and browser choice in temp session state only. Codex-capable agents can choose in-app or a selected Codex-managed Chrome; agents without that tool keep their native transport. `chrome-cdp` keeps the legacy 9233 relay. |
+| `/governloop checkpoint <TYPE> [--message ...\|--message-file ...] [--attach PATH ...]` | Report a checkpoint using the browser provider stored in this session. Codex and Codex-managed Chrome sessions stage a handoff; `chrome-cdp` uses the Neutral Relay. |
+| `/governloop complete <SESSION> <TYPE> <SEQUENCE> --response-file <PATH> --receipt-file <PATH>` | Finalize a Codex browser handoff only after validating the request ID, browser/session binding, send/readback attestations, response hash, and attachment hashes. |
+| `/governloop resume [--session ID]` | Show the existing pending handoff or reconcile an interrupted commit. Never silently resend. |
+| `/governloop abort <SESSION> <TYPE> <SEQUENCE> --confirmed-not-sent` | Clear a pending handoff using the agent's explicit not-sent attestation; GovernLoop cannot independently observe browser delivery. |
+| `/governloop end [--final] [--attach ...]` | Send `FINAL_VERIFICATION` if `--final` and bound, then remove temp session state. For Codex browser, complete the staged final checkpoint first, then run `/governloop end` without `--final`. Never modifies the canonical config. |
 
 ## Session rules (mandatory)
 
@@ -48,8 +52,17 @@ the equivalent user request is simply: `Use GovernLoop for this task.`
 3. Session state lives at `/tmp/governloop-session-<SESSION_ID>.json`
    (override with `GOVERLOOP_STATE_DIR`). Request/response/config temp files for
    checkpoints are also written there.
-4. `/governloop end` removes the temp state; the canonical routing config is
+4. `status` exposes any pending handoff. One session may have only one pending
+   handoff at a time. `end` refuses while one is pending. Use `resume` to
+   continue it. `abort` records the agent's explicit attestation that the
+   message was not sent; GovernLoop cannot independently observe browser delivery.
+5. `/governloop end` removes the temp state; the canonical routing config is
    never touched.
+6. Browser choice follows the current Agent's available native capabilities.
+   For this Codex entrypoint, recommend the in-app browser by default and list
+   available Chrome instances; when the user chooses Chrome, use only the exact
+   Chrome instance and conversation they selected. Agents without the Codex
+   Browser tool retain their existing transport.
 
 ## Conversation URL runtime truth
 
@@ -135,21 +148,59 @@ Environment:
   from the current task context (highest priority)
 
 Exit codes: `0` success, `1` error (incl. `CHECKPOINT_DELIVERY_INCOMPLETE`),
-`3` `USER_CONVERSATION_SELECTION_REQUIRED`.
+`3` `USER_CONVERSATION_SELECTION_REQUIRED`, `4` `CODEX_BROWSER_HANDOFF_REQUIRED`
+(the agent must deliver/read back and call `complete`).
 
 ## Workflow for the agent
 
-1. On `/governloop` (or equivalent native-skill request): run `new`. If it prints
-   `USER_CONVERSATION_SELECTION_REQUIRED`, ask the user for the exact ChatGPT
-   conversation URL **once**, then run `bind <url>`. Do not pre-validate against
-   cached URL rules; use the currently installed CLI result. Confirm CDP target
-   open before the first real checkpoint.
-2. During work: when a checkpoint type occurs, run
-   `checkpoint <TYPE> --message "<concise status>" --attach <evidence...>`
-   (attach only relevant, secret-safe evidence; max a few files).
-3. On `/governloop end`: run `end --final --attach <final-report> <manifest>`
-   if a final report is appropriate, otherwise `end`. Verify the temp state file
-   is gone and the canonical config was untouched.
+1. On `/governloop`: run `new`, then choose a transport supported by the
+   current agent. If the Codex Browser tool is available, inspect its inventory,
+   list the in-app browser and current Chrome instances, recommend the in-app
+   browser, and ask which browser to use. Bind the chosen Codex-managed browser
+   with `bind <url> --browser codex|chrome --browser-id <selected-id>`. If the
+   current agent does not have the Codex Browser tool, retain its existing
+   native workflow; for WorkBuddy this means the legacy CDP relay, bound with
+   `--browser chrome-cdp`. Ask for the exact ChatGPT conversation URL once.
+   Do not infer a Chrome instance from an unstable shell command or select one
+   silently.
+2. During work, for Codex-managed browser sessions:
+   - Run the normal `checkpoint <TYPE> --message ... --attach ...` command.
+     A `CODEX_BROWSER_HANDOFF_REQUIRED` result is expected and includes exact
+     request, response, and handoff file paths.
+   - Read the handoff manifest for the saved browser id and attachment paths.
+     Read the staged request and use the documented Codex Browser API to select
+     that browser id and the already-open tab whose URL exactly matches the
+     bound conversation.
+     If the exact tab is missing or ambiguous, stop and report incomplete.
+   - Before upload, recompute each staged attachment's size and SHA-256 and
+     require an exact match with the manifest. Upload using a documented browser
+     API; verify each filename is visible in the composer before sending. If
+     upload is not supported or a digest differs, do not send the checkpoint.
+   - Send the request once. Verify it appears as a user turn, wait until the
+     assistant turn is complete, and read the complete response from that same
+     conversation. Do not report success based on a diagnostic snapshot alone.
+   - Write the complete response to the exact `RESPONSE_FILE` path. Create a
+     receipt JSON containing the exact `request_id`, `session_id`, `sequence`,
+     `browser_id`, and `conversation_url` from the manifest; set
+     `send_confirmed`, `assistant_complete`, and `response_complete` to `true`;
+     include `transport`, `request_sha256`, and `response_sha256` (SHA-256 of
+     the exact response file bytes), plus one attachment record per file with
+     its `name`, `size`, `sha256`, and `upload_confirmed: true`. Then run
+     `complete <SESSION> <TYPE> <SEQUENCE> --response-file <PATH> --receipt-file <PATH>`.
+     Consume only the resulting `RESPONSE_BEGIN` / `RESPONSE_END` reply.
+   - On restart or tool interruption, run `resume`; inspect the same conversation
+     before deciding whether to continue sending or read back. Never resend if
+     delivery may have happened. Abort only with the agent's explicit
+     not-sent attestation; the session manager cannot independently verify it.
+3. For `chrome-cdp` sessions, preserve the existing CDP Neutral Relay path. Confirm
+   the exact conversation tab is open before the first checkpoint.
+4. When a checkpoint type occurs, attach only relevant, secret-safe evidence
+   (max a few files).
+5. On `/governloop end`, distinguish the configured provider. For `chrome-cdp`,
+   run `end --final --attach <final-report> <manifest>` if a final report is
+   appropriate. For `chrome` (Codex-managed) and `codex`, send and complete
+   `checkpoint FINAL_VERIFICATION` first, then run `/governloop end`. Verify the
+   temp state file is gone and the canonical config was untouched.
 
 See `QUICK_START.md` for the user-facing guide and `references/policy.md` for
 the full session-routing / checkpoint / attachment-delivery contract.
