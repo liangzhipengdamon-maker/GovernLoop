@@ -34,6 +34,35 @@ Two layers, one shared model:
    native browser tool may use the staged handoff protocol and complete it
    after verified send and full response read-back.
 
+## Codex: mandatory file attachment procedure
+
+Follow this procedure every time a Codex-managed browser checkpoint includes
+files. A filesystem path in the message is **not** an attachment, and opening a
+file picker alone does not attach anything.
+
+1. In the exact bound ChatGPT conversation, open the attachment menu and choose
+   the file upload action.
+2. In the macOS file picker, navigate through the visible folder hierarchy to
+   the file. For files under `Documents`, select **Documents** in the left
+   sidebar, then open each nested folder one at a time. Do not paste a path into
+   the ChatGPT message composer and treat it as an upload.
+3. Select the intended file and click **Open**. Wait for the file picker to
+   close and for the attachment chip/name to appear in the ChatGPT composer.
+   If it does not appear, the file was not attached: stop and retry.
+4. Confirm every required filename is visible in the composer before sending
+   the checkpoint. Send only after that confirmation.
+5. If the file picker is difficult to navigate, use Finder: open the folder,
+   then drag the file into the ChatGPT composer or copy it in Finder and paste
+   into the focused composer. Still verify the attachment chip/name appears
+   before sending.
+6. After sending, confirm the user turn appears, wait for the assistant reply
+   to finish, and read back the complete reply from that same conversation
+   before calling `complete`.
+
+Never claim upload or checkpoint success from a typed path, an open file
+picker, or an unconfirmed send. If the attachment cannot be visibly confirmed,
+leave the handoff incomplete and report the problem.
+
 ---
 
 ## 1. Core philosophy

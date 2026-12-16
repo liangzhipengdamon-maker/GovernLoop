@@ -28,6 +28,24 @@ work normally        # (agent reports checkpoints automatically)
 For agents that expose GovernLoop as a native skill rather than a slash command,
 the equivalent user request is simply: `Use GovernLoop for this task.`
 
+## Codex browser attachment rule — follow every time
+
+When a Codex-managed browser checkpoint includes files, a path in the message
+does **not** attach the file. Open the attachment menu in the bound ChatGPT
+conversation and choose file upload. In the macOS picker, click **Documents** in
+the left sidebar and open nested folders one at a time until you can select the
+file; then click **Open**. Wait until the filename/attachment chip is visible in
+the message composer before sending. If the picker is awkward, open the folder
+in Finder and drag the file into the composer, or copy it in Finder and paste
+into the focused composer. In either case, verify the filename/chip appears
+before sending. If it does not, stop: do not claim it was attached or send the
+checkpoint as if it were.
+
+After sending, confirm the user turn appeared, wait for the assistant to finish,
+and read the complete reply from that same conversation before completing the
+handoff. An open picker, typed path, or clicked Send button alone is not proof
+of successful delivery.
+
 ## Commands
 
 | Command | Behavior |
